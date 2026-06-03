@@ -1,0 +1,8 @@
+mido 
+python-rtmidi 
+rich 
+sounddevice
+numpy 
+scipy
+# On Linux you'll also need: sudo apt install libportaudio2
+# On Mac: brew install portaudio
