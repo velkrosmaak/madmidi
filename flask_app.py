@@ -1,3 +1,4 @@
+from __future__ import annotations
 import sqlite3
 import json
 import os
@@ -12,7 +13,9 @@ import matplotlib.pyplot as plt
 from flask import Flask, render_template_string, send_file, abort, jsonify, request
 
 app = Flask(__name__)
-DB_PATH = "/Users/velkrosmaak/Documents/code/madmidi/microkorg_patches.db"
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "microkorg_patches.db")
 
 # Mapping of database columns to microKORG CC numbers for reconstruction
 COL_TO_CC = {
@@ -28,10 +31,87 @@ COL_TO_CC = {
     "cc_distortion": 92, "cc_modfx_depth": 93, "cc_delay_depth": 94, "cc_timbre_sel": 95,
 }
 
+def init_db(path: str = DB_PATH) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS patches (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp       TEXT    NOT NULL,
+            filename        TEXT    NOT NULL,
+            duration_sec    REAL    NOT NULL,
+            midi_channel    INTEGER NOT NULL,
+            -- CC values (named columns for easy lookup)
+            cc_portamento   INTEGER,
+            cc_amp_level    INTEGER,
+            cc_panpot       INTEGER,
+            cc_modfx_speed  INTEGER,
+            cc_delay_time   INTEGER,
+            cc_osc1_ctrl1   INTEGER,
+            cc_osc1_ctrl2   INTEGER,
+            cc_osc2_semi    INTEGER,
+            cc_osc2_tune    INTEGER,
+            cc_osc1_level   INTEGER,
+            cc_osc2_level   INTEGER,
+            cc_noise_level  INTEGER,
+            cc_filteg_atk   INTEGER,
+            cc_filteg_dec   INTEGER,
+            cc_filteg_sus   INTEGER,
+            cc_filteg_rel   INTEGER,
+            cc_lfo1_freq    INTEGER,
+            cc_patch1_int   INTEGER,
+            cc_patch2_int   INTEGER,
+            cc_patch3_int   INTEGER,
+            cc_patch4_int   INTEGER,
+            cc_ampeg_sus    INTEGER,
+            cc_filter_res   INTEGER,
+            cc_ampeg_rel    INTEGER,
+            cc_ampeg_atk    INTEGER,
+            cc_filter_cut   INTEGER,
+            cc_ampeg_dec    INTEGER,
+            cc_lfo2_freq    INTEGER,
+            cc_osc1_wave    INTEGER,
+            cc_osc2_wave    INTEGER,
+            cc_filteg_int   INTEGER,
+            cc_osc2_mod     INTEGER,
+            cc_filter_type  INTEGER,
+            cc_lfo1_wave    INTEGER,
+            cc_lfo2_wave    INTEGER,
+            cc_sync_ctrl    INTEGER,
+            cc_distortion   INTEGER,
+            cc_modfx_depth  INTEGER,
+            cc_delay_depth  INTEGER,
+            cc_timbre_sel   INTEGER,
+            -- NRPN values stored as JSON blob for flexibility
+            nrpn_json       TEXT,
+            -- Notes
+            notes           TEXT
+        )
+    """)
+    conn.commit()
+    return conn
+
+# Automatically ensure database and table exist at startup
+init_db(DB_PATH)
+
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = init_db(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+def resolve_file_path(filename: str) -> str | None:
+    if not filename:
+        return None
+    normalized = os.path.normpath(filename)
+    if os.path.exists(normalized):
+        return normalized
+    rel_to_base = os.path.normpath(os.path.join(BASE_DIR, filename))
+    if os.path.exists(rel_to_base):
+        return rel_to_base
+    basename = os.path.basename(filename)
+    in_recordings = os.path.normpath(os.path.join(BASE_DIR, "recordings", basename))
+    if os.path.exists(in_recordings):
+        return in_recordings
+    return None
 
 @app.route('/')
 def index():
@@ -46,8 +126,10 @@ def get_audio(patch_id):
     db = get_db()
     patch = db.execute('SELECT filename FROM patches WHERE id = ?', (patch_id,)).fetchone()
     db.close()
-    if patch and os.path.exists(patch['filename']):
-        return send_file(patch['filename'])
+    if patch:
+        audio_path = resolve_file_path(patch['filename'])
+        if audio_path:
+            return send_file(audio_path)
     abort(404)
 
 @app.route('/waveform/<int:patch_id>.png')
@@ -56,11 +138,15 @@ def get_waveform(patch_id):
     patch = db.execute('SELECT filename FROM patches WHERE id = ?', (patch_id,)).fetchone()
     db.close()
     
-    if not patch or not os.path.exists(patch['filename']):
+    if not patch:
+        abort(404)
+
+    audio_path = resolve_file_path(patch['filename'])
+    if not audio_path:
         abort(404)
 
     try:
-        with wave.open(patch['filename'], 'rb') as wav:
+        with wave.open(audio_path, 'rb') as wav:
             frames = wav.readframes(-1)
             samples = np.frombuffer(frames, dtype=np.int16)
             if wav.getnchannels() > 1:

@@ -1,8 +1,10 @@
-mido 
-python-rtmidi 
-rich 
+mido
+python-rtmidi
+rich
 sounddevice
-numpy 
+numpy
 scipy
-# On Linux you'll also need: sudo apt install libportaudio2
+flask
+matplotlib
+# On Linux: sudo apt install libportaudio2
 # On Mac: brew install portaudio

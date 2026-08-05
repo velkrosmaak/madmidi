@@ -9,6 +9,7 @@ Randomises all CC and NRPN parameters, records audio, and stores
 everything in a SQLite database so you can recreate any great patch.
 """
 
+from __future__ import annotations
 import argparse
 import random
 import sqlite3
@@ -20,7 +21,7 @@ import os
 import wave
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
-from typing import Optional
+from typing import Optional, Dict, List, Tuple
 
 import mido
 import numpy as np
@@ -40,13 +41,14 @@ from rich.rule import Rule
 # CONFIG
 # ─────────────────────────────────────────────────────────────────────────────
 
+SCRIPT_DIR             = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MIDI_CHANNEL   = 1       # 1-based; microKORG default
 DEFAULT_MIDI_PORT      = None    # None = first available
 DEFAULT_AUDIO_DEVICE   = None    # None = system default
 DEFAULT_SAMPLE_RATE    = 44100
-DEFAULT_CHANNELS       = 2
+DEFAULT_CHANNELS       = 1
 DEFAULT_OUTPUT_DIR     = "recordings"
-DEFAULT_DB_PATH        = "microkorg_patches.db"
+DEFAULT_DB_PATH        = os.path.join(SCRIPT_DIR, "microkorg_patches.db")
 NOTE_ON_DURATION       = 3.0     # seconds
 TAIL_DURATION          = 3.0     # seconds
 CC_SEND_DELAY          = 0.015   # seconds between CC messages (don't flood)
@@ -420,7 +422,7 @@ class AudioRecorder:
 # PATCH RANDOMISER
 # ─────────────────────────────────────────────────────────────────────────────
 
-def randomise_cc_params(include_vocoder: bool = False, musical: bool = False) -> dict[int, int]:
+def randomise_cc_params(include_vocoder: bool = False, musical: bool = False) -> Dict[int, int]:
     """Return a dict of {cc_number: random_value} for all CC params."""
     values = {}
     for p in MICROKORG_CC_PARAMS:
@@ -457,7 +459,7 @@ def randomise_cc_params(include_vocoder: bool = False, musical: bool = False) ->
     return values
 
 
-def randomise_nrpn_params(include_vocoder: bool = False, musical: bool = False) -> list[tuple]:
+def randomise_nrpn_params(include_vocoder: bool = False, musical: bool = False) -> List[Tuple]:
     """Return list of (msb, lsb, value, name) tuples."""
     values = []
     for p in MICROKORG_NRPN_PARAMS:
@@ -623,7 +625,7 @@ def run(args):
                 patch_count += 1
                 patch_start  = time.time()
                 timestamp    = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-                filename     = f"{args.output_dir}/mk_{timestamp}_{patch_count:04d}.wav"
+                filename     = os.path.join(args.output_dir, f"mk_{timestamp}_{patch_count:04d}.wav")
 
                 # ── Header ──────────────────────────────────────────────────
                 elapsed_total = time.time() - total_start
