@@ -173,7 +173,60 @@ MICROKORG_NRPN_PARAMS = [
 
 # ─────────────────────────────────────────────────────────────────────────────
 # DATABASE
-# ─────────────────────────────────────────────────────────────────────────────
+def classify_patch(cc_dict: dict) -> str:
+    """Auto-categorize a patch into an archetype based on CC parameter values."""
+    def g(key, cc_num):
+        val = cc_dict.get(key)
+        if val is None:
+            val = cc_dict.get(cc_num)
+        return val if val is not None else 64
+
+    atk   = g("cc_ampeg_atk", 73)
+    dec   = g("cc_ampeg_dec", 75)
+    sus   = g("cc_ampeg_sus", 70)
+    rel   = g("cc_ampeg_rel", 72)
+    cut   = g("cc_filter_cut", 74)
+    res   = g("cc_filter_res", 71)
+    semi  = g("cc_osc2_semi", 18)
+    noise = g("cc_noise_level", 22)
+    delay = g("cc_delay_depth", 94)
+    mod   = g("cc_modfx_depth", 93)
+    lfo1  = g("cc_lfo1_freq", 27)
+
+    scores = {
+        "Bass": 0,
+        "Pad": 0,
+        "Pluck / Stab": 0,
+        "Lead": 0,
+        "SFX / Noise": 0
+    }
+
+    if semi < 55:             scores["Bass"] += 35
+    if cut < 75:              scores["Bass"] += 25
+    if atk < 30:              scores["Bass"] += 20
+    if noise < 30:            scores["Bass"] += 10
+
+    if atk > 35:              scores["Pad"] += 35
+    if rel > 40:              scores["Pad"] += 25
+    if sus > 45:              scores["Pad"] += 15
+    if delay > 25 or mod > 25: scores["Pad"] += 15
+
+    if atk < 15:              scores["Pluck / Stab"] += 30
+    if dec < 50:              scores["Pluck / Stab"] += 25
+    if sus < 35:              scores["Pluck / Stab"] += 25
+    if rel < 40:              scores["Pluck / Stab"] += 15
+
+    if cut > 60:              scores["Lead"] += 30
+    if atk < 25:              scores["Lead"] += 25
+    if sus > 55:              scores["Lead"] += 25
+    if semi >= 55:            scores["Lead"] += 15
+
+    if res > 80:              scores["SFX / Noise"] += 40
+    if noise > 50:            scores["SFX / Noise"] += 30
+    if lfo1 > 90:             scores["SFX / Noise"] += 20
+
+    return max(scores, key=scores.get)
+
 
 def init_db(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
@@ -184,6 +237,7 @@ def init_db(path: str) -> sqlite3.Connection:
             filename        TEXT    NOT NULL,
             duration_sec    REAL    NOT NULL,
             midi_channel    INTEGER NOT NULL,
+            category        TEXT,
             -- CC values (named columns for easy lookup)
             cc_portamento   INTEGER,
             cc_amp_level    INTEGER,
@@ -232,14 +286,33 @@ def init_db(path: str) -> sqlite3.Connection:
         )
     """)
     conn.commit()
+
+    # Ensure category column exists in pre-existing DB tables
+    try:
+        conn.execute("ALTER TABLE patches ADD COLUMN category TEXT")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    # Auto-classify existing patches that lack a category
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("SELECT * FROM patches WHERE category IS NULL OR category = ''").fetchall()
+    if rows:
+        for row in rows:
+            row_dict = dict(row)
+            cat = classify_patch(row_dict)
+            conn.execute("UPDATE patches SET category = ? WHERE id = ?", (cat, row_dict["id"]))
+        conn.commit()
+
     return conn
 
 
 def save_patch(conn: sqlite3.Connection, patch_data: dict):
     cc = patch_data["cc"]
+    category = classify_patch(cc)
     conn.execute("""
         INSERT INTO patches (
-            timestamp, filename, duration_sec, midi_channel,
+            timestamp, filename, duration_sec, midi_channel, category,
             cc_portamento, cc_amp_level, cc_panpot, cc_modfx_speed,
             cc_delay_time, cc_osc1_ctrl1, cc_osc1_ctrl2, cc_osc2_semi,
             cc_osc2_tune, cc_osc1_level, cc_osc2_level, cc_noise_level,
@@ -252,7 +325,7 @@ def save_patch(conn: sqlite3.Connection, patch_data: dict):
             cc_distortion, cc_modfx_depth, cc_delay_depth, cc_timbre_sel,
             nrpn_json, notes
         ) VALUES (
-            :timestamp, :filename, :duration_sec, :midi_channel,
+            :timestamp, :filename, :duration_sec, :midi_channel, :category,
             :cc_5, :cc_7, :cc_10, :cc_12,
             :cc_13, :cc_14, :cc_15, :cc_18,
             :cc_19, :cc_20, :cc_21, :cc_22,
@@ -270,6 +343,7 @@ def save_patch(conn: sqlite3.Connection, patch_data: dict):
         "filename":    patch_data["filename"],
         "duration_sec": patch_data["duration_sec"],
         "midi_channel": patch_data["midi_channel"],
+        "category":    category,
         **{f"cc_{p.cc}": cc.get(p.cc) for p in MICROKORG_CC_PARAMS},
         "nrpn_json":   patch_data["nrpn_json"],
         "notes":       patch_data.get("notes", ""),
@@ -576,9 +650,10 @@ def run(args):
     audio_devices = sd.query_devices()
 
     dev_table = Table(box=box.ROUNDED, expand=False)
+    dev_table.add_column("#", style="dim", width=4)
     dev_table.add_column("MIDI Outputs", style="bright_cyan")
-    for name in midi_outs:
-        dev_table.add_row(name)
+    for i, name in enumerate(midi_outs):
+        dev_table.add_row(str(i), name)
     console.print(dev_table)
 
     audio_table = Table(box=box.ROUNDED, expand=False)
@@ -592,7 +667,13 @@ def run(args):
     console.print(audio_table)
 
     # ── Resolve MIDI port ────────────────────────────────────────────────────
-    if args.midi_port:
+    if args.midi_device is not None:
+        if 0 <= args.midi_device < len(midi_outs):
+            port_name = midi_outs[args.midi_device]
+        else:
+            console.print(f"[bold red]Invalid --midi-device index {args.midi_device}. Available indexes: 0 to {len(midi_outs) - 1}[/bold red]")
+            sys.exit(1)
+    elif args.midi_port:
         port_name = args.midi_port
     elif midi_outs:
         port_name = midi_outs[0]
@@ -795,10 +876,12 @@ def main():
     )
     parser.add_argument("--midi-port",     default=DEFAULT_MIDI_PORT,
                         help="MIDI output port name (partial match OK). Defaults to first available.")
+    parser.add_argument("--midi-device",   type=int, default=None,
+                        help="MIDI output device index (see --list-devices)")
     parser.add_argument("--midi-channel",  type=int, default=DEFAULT_MIDI_CHANNEL,
                         help="MIDI channel (1–16)")
     parser.add_argument("--audio-device",  type=int, default=DEFAULT_AUDIO_DEVICE,
-                        help="Audio input device index (see list on startup)")
+                        help="Audio input device index (see --list-devices)")
     parser.add_argument("--sample-rate",   type=int, default=DEFAULT_SAMPLE_RATE,
                         help="Audio sample rate")
     parser.add_argument("--audio-channels",type=int, default=DEFAULT_CHANNELS,
@@ -828,10 +911,24 @@ def main():
 
     if args.list_devices:
         ins, outs = list_midi_ports()
-        console.print("[bold]MIDI Inputs:[/bold]",  ins)
-        console.print("[bold]MIDI Outputs:[/bold]", outs)
-        console.print("[bold]Audio Devices:[/bold]")
-        console.print(sd.query_devices())
+
+        midi_table = Table(box=box.ROUNDED, expand=False, title="[bold]MIDI Output Devices[/bold]")
+        midi_table.add_column("#", style="dim", width=4)
+        midi_table.add_column("MIDI Output Port", style="bright_cyan")
+        for i, name in enumerate(outs):
+            midi_table.add_row(str(i), name)
+        console.print(midi_table)
+
+        audio_devices = sd.query_devices()
+        audio_table = Table(box=box.ROUNDED, expand=False, title="[bold]Audio Input Devices[/bold]")
+        audio_table.add_column("#", style="dim", width=4)
+        audio_table.add_column("Audio Device Name", style="bright_green")
+        audio_table.add_column("In", justify="right", width=4)
+        for i, d in enumerate(audio_devices):
+            if d["max_input_channels"] > 0:
+                flag = " ◄ [bold]DEFAULT[/bold]" if i == sd.default.device[0] else ""
+                audio_table.add_row(str(i), d["name"] + flag, str(d["max_input_channels"]))
+        console.print(audio_table)
         sys.exit(0)
 
     run(args)

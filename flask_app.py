@@ -31,6 +31,60 @@ COL_TO_CC = {
     "cc_distortion": 92, "cc_modfx_depth": 93, "cc_delay_depth": 94, "cc_timbre_sel": 95,
 }
 
+def classify_patch(cc_dict: dict) -> str:
+    """Auto-categorize a patch into an archetype based on CC parameter values."""
+    def g(key, cc_num):
+        val = cc_dict.get(key)
+        if val is None:
+            val = cc_dict.get(cc_num)
+        return val if val is not None else 64
+
+    atk   = g("cc_ampeg_atk", 73)
+    dec   = g("cc_ampeg_dec", 75)
+    sus   = g("cc_ampeg_sus", 70)
+    rel   = g("cc_ampeg_rel", 72)
+    cut   = g("cc_filter_cut", 74)
+    res   = g("cc_filter_res", 71)
+    semi  = g("cc_osc2_semi", 18)
+    noise = g("cc_noise_level", 22)
+    delay = g("cc_delay_depth", 94)
+    mod   = g("cc_modfx_depth", 93)
+    lfo1  = g("cc_lfo1_freq", 27)
+
+    scores = {
+        "Bass": 0,
+        "Pad": 0,
+        "Pluck / Stab": 0,
+        "Lead": 0,
+        "SFX / Noise": 0
+    }
+
+    if semi < 55:             scores["Bass"] += 35
+    if cut < 75:              scores["Bass"] += 25
+    if atk < 30:              scores["Bass"] += 20
+    if noise < 30:            scores["Bass"] += 10
+
+    if atk > 35:              scores["Pad"] += 35
+    if rel > 40:              scores["Pad"] += 25
+    if sus > 45:              scores["Pad"] += 15
+    if delay > 25 or mod > 25: scores["Pad"] += 15
+
+    if atk < 15:              scores["Pluck / Stab"] += 30
+    if dec < 50:              scores["Pluck / Stab"] += 25
+    if sus < 35:              scores["Pluck / Stab"] += 25
+    if rel < 40:              scores["Pluck / Stab"] += 15
+
+    if cut > 60:              scores["Lead"] += 30
+    if atk < 25:              scores["Lead"] += 25
+    if sus > 55:              scores["Lead"] += 25
+    if semi >= 55:            scores["Lead"] += 15
+
+    if res > 80:              scores["SFX / Noise"] += 40
+    if noise > 50:            scores["SFX / Noise"] += 30
+    if lfo1 > 90:             scores["SFX / Noise"] += 20
+
+    return max(scores, key=scores.get)
+
 def init_db(path: str = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.execute("""
@@ -40,6 +94,7 @@ def init_db(path: str = DB_PATH) -> sqlite3.Connection:
             filename        TEXT    NOT NULL,
             duration_sec    REAL    NOT NULL,
             midi_channel    INTEGER NOT NULL,
+            category        TEXT,
             -- CC values (named columns for easy lookup)
             cc_portamento   INTEGER,
             cc_amp_level    INTEGER,
@@ -88,6 +143,24 @@ def init_db(path: str = DB_PATH) -> sqlite3.Connection:
         )
     """)
     conn.commit()
+
+    # Ensure category column exists in pre-existing DB tables
+    try:
+        conn.execute("ALTER TABLE patches ADD COLUMN category TEXT")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    # Auto-classify existing patches that lack a category
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("SELECT * FROM patches WHERE category IS NULL OR category = ''").fetchall()
+    if rows:
+        for row in rows:
+            row_dict = dict(row)
+            cat = classify_patch(row_dict)
+            conn.execute("UPDATE patches SET category = ? WHERE id = ?", (cat, row_dict["id"]))
+        conn.commit()
+
     return conn
 
 # Automatically ensure database and table exist at startup
@@ -115,11 +188,30 @@ def resolve_file_path(filename: str) -> str | None:
 
 @app.route('/')
 def index():
+    cat_filter = request.args.get('category', '')
     db = get_db()
-    patches = db.execute('SELECT * FROM patches ORDER BY id DESC').fetchall()
+    if cat_filter and cat_filter != 'All':
+        patches = db.execute('SELECT * FROM patches WHERE category = ? ORDER BY id DESC', (cat_filter,)).fetchall()
+    else:
+        patches = db.execute('SELECT * FROM patches ORDER BY id DESC').fetchall()
+    
+    categories = ["All", "Bass", "Pad", "Pluck / Stab", "Lead", "SFX / Noise"]
     db.close()
     ports = mido.get_output_names()
-    return render_template_string(HTML_TEMPLATE, patches=patches, ports=ports)
+    return render_template_string(
+        HTML_TEMPLATE,
+        patches=patches,
+        ports=ports,
+        categories=categories,
+        selected_category=cat_filter or 'All'
+    )
+
+@app.route('/api/latest_id')
+def api_latest_id():
+    db = get_db()
+    latest = db.execute('SELECT MAX(id) as max_id FROM patches').fetchone()
+    db.close()
+    return jsonify(latest_id=latest['max_id'] if latest and latest['max_id'] else 0)
 
 @app.route('/audio/<int:patch_id>')
 def get_audio(patch_id):
@@ -328,6 +420,23 @@ HTML_TEMPLATE = """
             border: 1px solid #4a1030;
         }
 
+        .category-badge {
+            display: inline-block;
+            font-size: 0.7rem;
+            font-weight: bold;
+            padding: 3px 10px;
+            border-radius: 20px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-left: 10px;
+        }
+
+        .category-badge.cat-bass { background: rgba(255, 152, 0, 0.15); color: #ff9800; border: 1px solid #ff9800; }
+        .category-badge.cat-pad { background: rgba(0, 229, 255, 0.15); color: #00e5ff; border: 1px solid #00e5ff; }
+        .category-badge.cat-pluck { background: rgba(118, 255, 3, 0.15); color: #76ff03; border: 1px solid #76ff03; }
+        .category-badge.cat-lead { background: rgba(255, 0, 127, 0.15); color: #ff007f; border: 1px solid #ff007f; }
+        .category-badge.cat-sfx { background: rgba(213, 0, 249, 0.15); color: #d500f9; border: 1px solid #d500f9; }
+
         .btn {
             background: var(--accent);
             color: #000;
@@ -337,11 +446,12 @@ HTML_TEMPLATE = """
             font-weight: bold;
             font-size: 0.8rem;
         }
-        .port-selector-container {
+        .controls-container {
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 15px;
             margin-top: 10px;
+            flex-wrap: wrap;
         }
         select {
             background: #000;
@@ -378,27 +488,41 @@ HTML_TEMPLATE = """
                 <h1>MADMIDI // PATCH EXPLORER</h1>
                 <p style="color: var(--dim); margin-bottom: 0;">Browsing {{ patches|length }} generated patches from the microKORG vault.</p>
             </div>
-            <div class="port-selector-container">
-                <span style="font-size: 0.7rem; color: var(--dim); text-transform: uppercase;">MIDI Out:</span>
-                <select id="midi-port-selector">
-                    {% for port in ports %}
-                    <option value="{{ port }}" {% if 'microkorg' in port.lower() %}selected{% endif %}>{{ port }}</option>
-                    {% endfor %}
-                    {% if not ports %}
-                    <option value="">No ports found</option>
-                    {% endif %}
-                </select>
+            <div class="controls-container">
+                <div>
+                    <span style="font-size: 0.7rem; color: var(--dim); text-transform: uppercase;">Category:</span>
+                    <select id="category-filter" onchange="window.location.href = '/?category=' + encodeURIComponent(this.value)">
+                        {% for cat in categories %}
+                        <option value="{{ cat }}" {% if selected_category == cat %}selected{% endif %}>{{ cat }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <span style="font-size: 0.7rem; color: var(--dim); text-transform: uppercase;">MIDI Out:</span>
+                    <select id="midi-port-selector">
+                        {% for port in ports %}
+                        <option value="{{ port }}" {% if 'microkorg' in port.lower() %}selected{% endif %}>{{ port }}</option>
+                        {% endfor %}
+                        {% if not ports %}
+                        <option value="">No ports found</option>
+                        {% endif %}
+                    </select>
+                </div>
             </div>
         </div>
     </header>
 
     <div class="patch-grid">
         {% for p in patches %}
+        {% set cat_class = 'cat-bass' if p.category == 'Bass' else ('cat-pad' if p.category == 'Pad' else ('cat-pluck' if p.category == 'Pluck / Stab' else ('cat-lead' if p.category == 'Lead' else 'cat-sfx'))) %}
         <div class="patch-card">
             <div class="patch-header">
                 <div>
-                    <div class="patch-title">Patch #{{ p.id }}</div>
-                    <div class="patch-meta">{{ p.timestamp }} | CH: {{ p.midi_channel }} | {{ p.duration_sec }}s</div>
+                    <div style="display: flex; align-items: center;">
+                        <span class="patch-title">Patch #{{ p.id }}</span>
+                        <span class="category-badge {{ cat_class }}">{{ p.category or 'Uncategorized' }}</span>
+                    </div>
+                    <div class="patch-meta" style="margin-top: 5px;">{{ p.timestamp }} | CH: {{ p.midi_channel }} | {{ p.duration_sec }}s</div>
                 </div>
                 <div style="display: flex; gap: 10px;">
                     <button onclick="sendToSynth({{ p.id }}, this)" class="btn" style="background: var(--pink); color: white;">SEND TO SYNTH</button>
@@ -431,6 +555,8 @@ HTML_TEMPLATE = """
     </div>
 </body>
 <script>
+    let currentLatestId = {% if patches %}{{ patches[0].id }}{% else %}0{% endif %};
+
     async function sendToSynth(patchId, btn) {
         const originalText = btn.innerText;
         const selectedPort = document.getElementById('midi-port-selector').value;
@@ -459,6 +585,19 @@ HTML_TEMPLATE = """
             btn.disabled = false;
         }
     }
+
+    // Auto-check for newly recorded patches every 3 seconds while madmidi.py is running
+    setInterval(async () => {
+        try {
+            const res = await fetch('/api/latest_id');
+            const data = await res.json();
+            if (data.latest_id > currentLatestId) {
+                currentLatestId = data.latest_id;
+                // Auto-refresh page to load new patch into stream
+                window.location.reload();
+            }
+        } catch (e) {}
+    }, 3000);
 </script>
 </html>
 """
