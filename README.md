@@ -10,10 +10,11 @@
 - **Audio Capture:** Automatically records note presses and release tails as `.wav` files.
 - **Musical Constraints:** Optional `--musical` flag to constrain values to harmonic intervals and practical envelope ranges.
 - **Vocoder Support:** Optional `--include-vocoder` flag to enable vocoder-specific parameters and external input routing.
-- **Auto-Initializing SQLite Database:** Automatically creates `microkorg_patches.db` with the correct schema if it doesn't exist yet.
+- **Automatic Patch Archetype Categorization:** Automatically analyzes Envelope (Attack, Decay, Sustain, Release), Filter Cutoff/Resonance, Oscillator Octave, and Modulation parameters to categorize patches into **Bass**, **Pad**, **Pluck / Stab**, **Lead**, or **SFX / Noise**.
+- **Auto-Initializing SQLite Database:** Automatically creates `microkorg_patches.db` with the correct schema if it doesn't exist yet and retroactively classifies un-categorized patches.
 - **Cross-Platform Compatibility:** Full Windows, macOS, and Linux support (path normalization and Python 3.7+ compatibility).
 - **ASCII Waveforms:** Displays a visual ASCII representation of recorded audio directly in the terminal.
-- **Web Explorer App:** Includes `flask_app.py`, a sleek web dashboard to browse, preview waveforms, listen to recordings, and send patches directly back to your synth over MIDI.
+- **Web Explorer & Live Feed App:** Includes `flask_app.py`, a sleek web dashboard to filter by archetype, preview waveforms, listen to recordings, stream newly generated patches in real-time, and send patches directly back to your synth over MIDI.
 
 ---
 
@@ -56,19 +57,21 @@ python madmidi.py --count 10 --musical
 | Argument | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `-h`, `--help` | Flag | N/A | Show help message and exit. |
+| `--midi-device` | `int` | `None` | MIDI output device index (run `--list-devices` to list numbered MIDI ports). |
 | `--midi-port` | `str` | `None` (first available) | Name of the MIDI output port (partial match allowed, e.g., `--midi-port microKORG`). |
 | `--midi-channel` | `int` | `1` | MIDI channel (1–16). |
-| `--audio-device` | `int` | `None` (system default) | Audio input device index (run `--list-devices` to list available indexes). |
+| `--audio-device` | `int` | `None` (system default) | Audio input device index (run `--list-devices` to list numbered audio inputs). |
 | `--sample-rate` | `int` | `44100` | Audio recording sample rate (Hz). |
 | `--audio-channels` | `int` | `1` | Audio input channel count (`1` = mono, `2` = stereo). |
 | `--output-dir` | `str` | `recordings` | Directory path where `.wav` audio recordings are saved. |
 | `--db-path` | `str` | `microkorg_patches.db` | Path to the SQLite database file (located automatically in the script directory by default). |
+| `--num-params` | `int` | `None` (all) | Number of parameters to randomise (1-69). Defaults to all available parameters. |
 | `--count` | `int` | `0` (infinite loop) | Number of patches to generate before stopping. |
 | `--gap` | `float` | `1.0` | Delay in seconds between generating consecutive patches. |
 | `--seed` | `int` | `None` | Seed value for random number generator to allow reproducible patch sets. |
 | `--include-vocoder` | Flag | `False` | Include vocoder parameters and 'Audio In' OSC1 waveform (off by default to prevent silent patches). |
 | `--musical` | Flag | `False` | Constrain randomization to musically safe ranges (octaves, fifths, snappy envelopes). |
-| `--list-devices` | Flag | `False` | Print available MIDI output ports and Audio input devices, then exit. |
+| `--list-devices` | Flag | `False` | Print numbered tables of available MIDI output ports and Audio input devices, then exit. |
 
 ---
 

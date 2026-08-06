@@ -496,57 +496,84 @@ class AudioRecorder:
 # PATCH RANDOMISER
 # ─────────────────────────────────────────────────────────────────────────────
 
-def randomise_cc_params(include_vocoder: bool = False, musical: bool = False) -> Dict[int, int]:
-    """Return a dict of {cc_number: random_value} for all CC params."""
-    values = {}
-    for p in MICROKORG_CC_PARAMS:
-        v = random.randint(p.min_val, p.max_val)
+TOTAL_PARAMS = len(MICROKORG_CC_PARAMS) + len(MICROKORG_NRPN_PARAMS)
 
-        # Keep amp level out of the very-low zone so we always hear something
+
+def randomise_patch_params(
+    num_params: Optional[int] = None,
+    include_vocoder: bool = False,
+    musical: bool = False
+) -> Tuple[Dict[int, int], List[Tuple[int, int, int, str]]]:
+    """Randomise CC & NRPN parameters, optionally limited to num_params count."""
+    eligible_ccs = list(MICROKORG_CC_PARAMS)
+    eligible_nrpns = [
+        p for p in MICROKORG_NRPN_PARAMS
+        if include_vocoder or "Vocoder" not in p.name
+    ]
+
+    all_eligible = [("cc", p) for p in eligible_ccs] + [("nrpn", p) for p in eligible_nrpns]
+
+    if num_params is not None and 1 <= num_params < len(all_eligible):
+        selected_indices = set(random.sample(range(len(all_eligible)), num_params))
+        selected_cc_names = {all_eligible[i][1].name for i in selected_indices if all_eligible[i][0] == "cc"}
+        selected_nrpn_names = {all_eligible[i][1].name for i in selected_indices if all_eligible[i][0] == "nrpn"}
+    else:
+        selected_cc_names = {p.name for p in eligible_ccs}
+        selected_nrpn_names = {p.name for p in eligible_nrpns}
+
+    cc_values = {}
+    for p in eligible_ccs:
+        if p.name not in selected_cc_names:
+            continue
+        v = random.randint(p.min_val, p.max_val)
         if p.cc == 7:
             v = random.randint(80, 127)
         elif p.cc == 95:
-            # Timbre select: mostly timbre 1 or both
             v = random.choice([0, 0, 0, 1, 2])
         elif p.cc == 90:
-            # Sync control: keep it off mostly (0-63=Off) – sync needs MIDI clock
             v = random.randint(0, 63)
         elif p.cc == 77 and not include_vocoder:
-            # OSC1 Wave: 0-111 excludes AudioIn (112-127) which requires external input
             v = random.randint(0, 111)
 
         if musical:
-            if p.cc == 18:  # OSC2 Semitone: Force octaves and fifths
+            if p.cc == 18:
                 v = random.choice([40, 52, 57, 64, 71, 76, 88])
-            elif p.cc == 19: # OSC2 Tune: Subtle detuning only
+            elif p.cc == 19:
                 v = random.randint(58, 70)
-            elif p.cc == 74: # Filter Cutoff: Ensure we hear the harmonics
+            elif p.cc == 74:
                 v = max(v, 45)
-            elif p.cc == 71: # Resonance: Cap at a non-piercing level
+            elif p.cc == 71:
                 v = min(v, 85)
-            elif p.cc == 73: # Amp Attack: Ensure note is audible within duration
+            elif p.cc == 73:
                 v = min(v, 40)
-            elif p.cc == 72: # Amp Release: Ensure it's not abruptly cut
+            elif p.cc == 72:
                 v = max(v, 20)
 
-        values[p.cc] = v
-    return values
+        cc_values[p.cc] = v
+
+    nrpn_values = []
+    for p in eligible_nrpns:
+        if p.name not in selected_nrpn_names:
+            continue
+        v = random.randint(p.min_val, p.max_val)
+        if musical:
+            if "Gate" in p.name:
+                v = max(v, 40)
+        nrpn_values.append((p.msb, p.lsb, v, p.name))
+
+    return cc_values, nrpn_values
+
+
+def randomise_cc_params(include_vocoder: bool = False, musical: bool = False) -> Dict[int, int]:
+    """Return a dict of {cc_number: random_value} for all CC params."""
+    cc_vals, _ = randomise_patch_params(include_vocoder=include_vocoder, musical=musical)
+    return cc_vals
 
 
 def randomise_nrpn_params(include_vocoder: bool = False, musical: bool = False) -> List[Tuple]:
     """Return list of (msb, lsb, value, name) tuples."""
-    values = []
-    for p in MICROKORG_NRPN_PARAMS:
-        if not include_vocoder and "Vocoder" in p.name:
-            continue
-        v = random.randint(p.min_val, p.max_val)
-
-        if musical:
-            if "Gate" in p.name:  # Arp Gate
-                v = max(v, 40)
-
-        values.append((p.msb, p.lsb, v, p.name))
-    return values
+    _, nrpn_vals = randomise_patch_params(include_vocoder=include_vocoder, musical=musical)
+    return nrpn_vals
 
 # ─────────────────────────────────────────────────────────────────────────────
 # LOGGING HELPERS
@@ -595,7 +622,9 @@ def build_cc_table(cc_values: dict) -> Table:
     t.add_column("Section", width=10)
 
     for p in MICROKORG_CC_PARAMS:
-        v   = cc_values.get(p.cc, 0)
+        if p.cc not in cc_values:
+            continue
+        v   = cc_values[p.cc]
         bar = "█" * int(v / 127 * 28)
         col = param_color(p.name)
         t.add_row(
@@ -720,8 +749,11 @@ def run(args):
                 ))
 
                 # ── Randomise ────────────────────────────────────────────────
-                cc_values   = randomise_cc_params(args.include_vocoder, args.musical)
-                nrpn_values = randomise_nrpn_params(args.include_vocoder, args.musical)
+                cc_values, nrpn_values = randomise_patch_params(
+                    num_params=args.num_params,
+                    include_vocoder=args.include_vocoder,
+                    musical=args.musical,
+                )
 
                 console.print(build_cc_table(cc_values))
                 console.print(build_nrpn_table(nrpn_values))
@@ -729,6 +761,8 @@ def run(args):
                 # ── Send CCs ─────────────────────────────────────────────────
                 console.print("[bold bright_yellow]⟶ Sending CC parameters…[/bold bright_yellow]")
                 for p in MICROKORG_CC_PARAMS:
+                    if p.cc not in cc_values:
+                        continue
                     v = cc_values[p.cc]
                     send_cc(midi_out, args.midi_channel, p.cc, v)
                     console.print(
@@ -890,6 +924,8 @@ def main():
                         help="Directory for WAV recordings")
     parser.add_argument("--db-path",       default=DEFAULT_DB_PATH,
                         help="SQLite database file path")
+    parser.add_argument("--num-params",    type=int, default=None,
+                        help=f"Number of parameters to randomise (1-{TOTAL_PARAMS}). Defaults to all.")
     parser.add_argument("--count",         type=int, default=0,
                         help="Number of patches to generate (0 = infinite)")
     parser.add_argument("--gap",           type=float, default=1.0,
@@ -908,6 +944,10 @@ def main():
     if args.seed is not None:
         random.seed(args.seed)
         console.print(f"[dim]Random seed set to {args.seed}[/dim]")
+
+    if args.num_params is not None and (args.num_params < 1 or args.num_params > TOTAL_PARAMS):
+        console.print(f"[bold red]Invalid --num-params value {args.num_params}. Must be between 1 and {TOTAL_PARAMS}.[/bold red]")
+        sys.exit(1)
 
     if args.list_devices:
         ins, outs = list_midi_ports()
