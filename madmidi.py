@@ -18,6 +18,7 @@ import time
 import threading
 import datetime
 import os
+import shutil
 import wave
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
@@ -228,6 +229,69 @@ def classify_patch(cc_dict: dict) -> str:
     return max(scores, key=scores.get)
 
 
+def get_category_slug(category: str) -> str:
+    """Convert category string to URL/folder safe slug."""
+    if not category:
+        return "uncategorized"
+    slug = category.lower().strip()
+    return slug.replace(" / ", "_").replace("/", "_").replace(" ", "_")
+
+
+def migrate_recordings_and_db(conn: sqlite3.Connection, base_dir: str):
+    """
+    Retrospectively organize audio files into category subfolders (e.g. recordings/pad/)
+    and update DB filename records accordingly.
+    """
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("SELECT * FROM patches").fetchall()
+
+    for r in rows:
+        row = dict(r)
+        cat = row.get("category") or classify_patch(row)
+        cat_slug = get_category_slug(cat)
+
+        orig_filename = row.get("filename")
+        if not orig_filename:
+            continue
+
+        basename = os.path.basename(orig_filename)
+        recordings_root = os.path.join(base_dir, "recordings")
+        target_dir = os.path.join(recordings_root, cat_slug)
+        target_path = os.path.join(target_dir, basename)
+        rel_target_path = os.path.join("recordings", cat_slug, basename)
+
+        current_file_path = None
+        candidate_paths = [
+            orig_filename,
+            os.path.join(base_dir, orig_filename),
+            os.path.join(recordings_root, basename),
+        ]
+        for cand in candidate_paths:
+            if cand and os.path.exists(cand) and not os.path.isdir(cand):
+                current_file_path = cand
+                break
+
+        if current_file_path:
+            norm_curr = os.path.normpath(os.path.abspath(current_file_path))
+            norm_target = os.path.normpath(os.path.abspath(target_path))
+
+            if norm_curr != norm_target:
+                Path(target_dir).mkdir(parents=True, exist_ok=True)
+                shutil.move(norm_curr, norm_target)
+
+            conn.execute(
+                "UPDATE patches SET filename = ?, category = ? WHERE id = ?",
+                (rel_target_path, cat, row["id"])
+            )
+        else:
+            conn.execute(
+                "UPDATE patches SET category = ? WHERE id = ? AND (category IS NULL OR category = '')",
+                (cat, row["id"])
+            )
+
+    conn.commit()
+
+
 def init_db(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.execute("""
@@ -294,15 +358,8 @@ def init_db(path: str) -> sqlite3.Connection:
     except sqlite3.OperationalError:
         pass
 
-    # Auto-classify existing patches that lack a category
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute("SELECT * FROM patches WHERE category IS NULL OR category = ''").fetchall()
-    if rows:
-        for row in rows:
-            row_dict = dict(row)
-            cat = classify_patch(row_dict)
-            conn.execute("UPDATE patches SET category = ? WHERE id = ?", (cat, row_dict["id"]))
-        conn.commit()
+    base_dir = os.path.dirname(os.path.abspath(path))
+    migrate_recordings_and_db(conn, base_dir)
 
     return conn
 
@@ -735,18 +792,6 @@ def run(args):
                 patch_count += 1
                 patch_start  = time.time()
                 timestamp    = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-                filename     = os.path.join(args.output_dir, f"mk_{timestamp}_{patch_count:04d}.wav")
-
-                # ── Header ──────────────────────────────────────────────────
-                elapsed_total = time.time() - total_start
-                console.print()
-                console.print(Panel(
-                    f"[bold]Patch #{patch_count}[/bold]  |  "
-                    f"[dim]Elapsed:[/dim] {elapsed_total:.0f}s  |  "
-                    f"[dim]Output:[/dim] [bright_white]{filename}[/bright_white]  |  "
-                    f"[dim]MIDI ch:[/dim] {args.midi_channel}",
-                    style="bright_blue", box=box.HEAVY
-                ))
 
                 # ── Randomise ────────────────────────────────────────────────
                 cc_values, nrpn_values = randomise_patch_params(
@@ -754,6 +799,23 @@ def run(args):
                     include_vocoder=args.include_vocoder,
                     musical=args.musical,
                 )
+                category = classify_patch(cc_values)
+                category_slug = get_category_slug(category)
+
+                cat_output_dir = os.path.join(args.output_dir, category_slug)
+                Path(cat_output_dir).mkdir(parents=True, exist_ok=True)
+                filename = os.path.join(cat_output_dir, f"mk_{timestamp}_{patch_count:04d}.wav")
+
+                # ── Header ──────────────────────────────────────────────────
+                elapsed_total = time.time() - total_start
+                console.print()
+                console.print(Panel(
+                    f"[bold]Patch #{patch_count}[/bold] [{category}]  |  "
+                    f"[dim]Elapsed:[/dim] {elapsed_total:.0f}s  |  "
+                    f"[dim]Output:[/dim] [bright_white]{filename}[/bright_white]  |  "
+                    f"[dim]MIDI ch:[/dim] {args.midi_channel}",
+                    style="bright_blue", box=box.HEAVY
+                ))
 
                 console.print(build_cc_table(cc_values))
                 console.print(build_nrpn_table(nrpn_values))

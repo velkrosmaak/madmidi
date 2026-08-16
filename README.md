@@ -10,7 +10,8 @@
 - **Audio Capture:** Automatically records note presses and release tails as `.wav` files.
 - **Musical Constraints:** Optional `--musical` flag to constrain values to harmonic intervals and practical envelope ranges.
 - **Vocoder Support:** Optional `--include-vocoder` flag to enable vocoder-specific parameters and external input routing.
-- **Automatic Patch Archetype Categorization:** Automatically analyzes Envelope (Attack, Decay, Sustain, Release), Filter Cutoff/Resonance, Oscillator Octave, and Modulation parameters to categorize patches into **Bass**, **Pad**, **Pluck / Stab**, **Lead**, or **SFX / Noise**.
+- **Automatic Category Subfolders:** Automatically saves recordings into category-specific subfolders (`recordings/bass/`, `recordings/pad/`, `recordings/pluck_stab/`, `recordings/lead/`, `recordings/sfx_noise/`).
+- **Retrospective Database & File Migration:** Automatically reorganizes existing `.wav` recordings on disk into their respective category subfolders and updates database paths upon launch.
 - **Auto-Initializing SQLite Database:** Automatically creates `microkorg_patches.db` with the correct schema if it doesn't exist yet and retroactively classifies un-categorized patches.
 - **Cross-Platform Compatibility:** Full Windows, macOS, and Linux support (path normalization and Python 3.7+ compatibility).
 - **ASCII Waveforms:** Displays a visual ASCII representation of recorded audio directly in the terminal.
